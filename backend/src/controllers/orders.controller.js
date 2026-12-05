@@ -4,6 +4,26 @@ const emailService = require('../services/email.service');
 const inventoryService = require('../services/inventory.service');
 const { v4: uuidv4 } = require('uuid');
 
+const DEFAULT_FREE_SHIPPING_THRESHOLD = 999;
+const STANDARD_SHIPPING_CHARGE = 99;
+
+const roundCurrency = (val) => Math.round((Number(val) + Number.EPSILON) * 100) / 100;
+
+const getFreeShippingThreshold = async () => {
+  try {
+    const { data: setting } = await supabase
+      .from('store_settings')
+      .select('value')
+      .eq('key', 'free_shipping_threshold')
+      .single();
+    const parsed = Number(setting?.value);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  } catch (_) {}
+  return DEFAULT_FREE_SHIPPING_THRESHOLD;
+};
+
 const createRazorpayOrder = async (req, res, next) => {
   try {
     const { items, addressId, shippingAddress, couponCode } = req.body;
@@ -13,25 +33,85 @@ const createRazorpayOrder = async (req, res, next) => {
       return res.status(400).json({ error: 'Order must contain at least one item' });
     }
 
-    // Fetch product details to calculate real subtotal safely
-    const productIds = items.map(i => i.productId);
-    const { data: products } = await supabase.from('products').select('*').in('id', productIds);
-    
+    // Fetch product details & variants to calculate real subtotal and validate stock safely
+    const productIds = [...new Set(items.map(i => i.productId))];
+    const [{ data: products }, { data: variants }, freeShippingThreshold] = await Promise.all([
+      supabase.from('products').select('*').in('id', productIds),
+      supabase.from('product_variants').select('*').in('product_id', productIds),
+      getFreeShippingThreshold(),
+    ]);
+
     let subtotal = 0;
-    const itemsSnapshot = items.map(item => {
+    const itemsSnapshot = [];
+
+    for (const item of items) {
       const p = products?.find(prod => prod.id === item.productId);
-      if (!p) throw new Error(`Product ${item.productId} not found`);
-      const price = p.sale_price || p.base_price;
-      subtotal += price * item.quantity;
-      return {
+      if (!p || p.is_active === false || (p.status && p.status !== 'published')) {
+        return res.status(400).json({ error: `Product ${item.productId} is unavailable` });
+      }
+
+      const productVariants = (variants || []).filter(v => v.product_id === p.id && v.is_active !== false);
+      let matchedVariant = null;
+
+      if (item.variantId) {
+        matchedVariant = productVariants.find(v => v.id === item.variantId);
+        if (!matchedVariant) {
+          return res.status(400).json({ error: `Selected variant for ${p.name} is unavailable` });
+        }
+      } else if (productVariants.length > 0) {
+        matchedVariant = productVariants.find(v => {
+          const sameSize = (v.size || 'ONESIZE') === (item.size || 'ONESIZE');
+          const sameColor = !item.color || !v.color || v.color.toLowerCase() === item.color.toLowerCase();
+          return sameSize && sameColor;
+        });
+        if (!matchedVariant) {
+          return res.status(400).json({
+            error: `Selected option (${item.color || 'Standard'} / ${item.size}) for ${p.name} is unavailable`
+          });
+        }
+      }
+
+      // Stock validation
+      if (matchedVariant) {
+        if ((matchedVariant.stock || 0) < item.quantity) {
+          return res.status(400).json({
+            error: `Insufficient stock for ${p.name} (${matchedVariant.color || item.color || 'Standard'} / ${matchedVariant.size}). Available: ${matchedVariant.stock || 0}`
+          });
+        }
+      } else {
+        const sizeStockQty = p.size_stock && item.size && p.size_stock[item.size] !== undefined
+          ? Number(p.size_stock[item.size])
+          : Number(p.stock || 0);
+        if (sizeStockQty < item.quantity) {
+          return res.status(400).json({
+            error: `Insufficient stock for ${p.name} (${item.size}). Available: ${sizeStockQty}`
+          });
+        }
+      }
+
+      const rawPrice = matchedVariant
+        ? (matchedVariant.sale_price_override ?? matchedVariant.price_override ?? p.sale_price ?? p.base_price)
+        : (p.sale_price ?? p.base_price);
+      const price = roundCurrency(rawPrice);
+      subtotal = roundCurrency(subtotal + price * item.quantity);
+
+      // Resolve colour-specific image if available
+      const colorObj = Array.isArray(p.colors)
+        ? p.colors.find(c => c.name?.toLowerCase() === (matchedVariant?.color || item.color || '').toLowerCase())
+        : null;
+      const itemImage = (Array.isArray(colorObj?.images) && colorObj.images[0]) || p.images?.[0] || '';
+
+      itemsSnapshot.push({
         ...item,
         price,
         name: p.name,
-        image: p.images?.[0] || '',
-        sku: item.sku || p.sku || null,
-        variantId: item.variantId || null
-      };
-    });
+        image: itemImage,
+        color: matchedVariant?.color || item.color || null,
+        size: matchedVariant?.size || item.size,
+        sku: matchedVariant?.sku || item.sku || p.sku || null,
+        variantId: matchedVariant?.id || item.variantId || null
+      });
+    }
 
     let discount = 0;
     if (couponCode) {
@@ -44,15 +124,17 @@ const createRazorpayOrder = async (req, res, next) => {
 
       if (coupon && subtotal >= (coupon.min_order_value || 0)) {
         if (!coupon.expires_at || new Date(coupon.expires_at) > new Date()) {
-          discount = coupon.type === 'percentage'
-            ? (subtotal * coupon.value / 100)
-            : coupon.value;
+          discount = roundCurrency(
+            coupon.type === 'percentage'
+              ? (subtotal * coupon.value / 100)
+              : coupon.value
+          );
         }
       }
     }
 
-    const shipping_charge = subtotal > 999 ? 0 : 99;
-    const total = Math.max(0, subtotal - discount + shipping_charge);
+    const shipping_charge = subtotal >= freeShippingThreshold ? 0 : STANDARD_SHIPPING_CHARGE;
+    const total = roundCurrency(Math.max(0, subtotal - discount + shipping_charge));
 
     const receiptId = uuidv4();
     const rzpOrder = await razorpayService.createRazorpayOrder(total, receiptId);

@@ -53,20 +53,14 @@ const getProducts = async (req, res, next) => {
       page = 1,
       limit = 12,
       search,
-      status = 'published',
       collection
     } = req.query;
     
     let query = supabase
       .from('products')
-      .select('*, categories!inner(id, name, slug, image_url, sort_order)', { count: 'exact' });
-
-    // Status filter: by default only published & active products are returned to storefront
-    if (status === 'all') {
-      // allow all for admin inspection if queried
-    } else {
-      query = query.eq('is_active', true);
-    }
+      .select('*, categories!inner(id, name, slug, image_url, sort_order)', { count: 'exact' })
+      .eq('is_active', true)
+      .or('status.eq.published,status.is.null');
 
     if (category) {
       query = query.eq('categories.slug', category);
@@ -143,10 +137,16 @@ const getProductBySlug = async (req, res, next) => {
       .select('*, categories(*), product_variants(*)')
       .eq('slug', req.params.slug)
       .eq('is_active', true)
+      .or('status.eq.published,status.is.null')
       .single();
       
     if (error || !product) {
       return res.status(404).json({ error: 'Product not found' });
+    }
+
+    // Only expose active variants on storefront
+    if (Array.isArray(product.product_variants)) {
+      product.product_variants = product.product_variants.filter((v) => v.is_active !== false);
     }
 
     const is_new = computeIsNew(product);

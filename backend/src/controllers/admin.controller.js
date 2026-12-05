@@ -415,35 +415,157 @@ const deleteAttributeOption = async (req, res, next) => {
 // ==========================================
 // 5. PRODUCTS & VARIANTS (WITH OPTIONAL FIELDS & DRAFTS)
 // ==========================================
+// Helper: upload multipart files grouped by fieldname ('images', 'color_images_0', etc.)
+const uploadGroupedFiles = async (files = []) => {
+  const grouped = { images: [], colorImages: {} };
+  for (const file of files) {
+    const url = await uploadToSupabase(file);
+    if (file.fieldname && file.fieldname.startsWith('color_images_')) {
+      const idx = file.fieldname.replace('color_images_', '');
+      if (!grouped.colorImages[idx]) grouped.colorImages[idx] = [];
+      grouped.colorImages[idx].push(url);
+    } else {
+      grouped.images.push(url);
+    }
+  }
+  return grouped;
+};
+
+// Helper: compute parent product sizes, size_stock, and total stock from variants array
+const summarizeVariants = (variants = []) => {
+  const size_stock = {};
+  let stock = 0;
+  variants.forEach((v) => {
+    if (v.is_active === false) return;
+    const qty = Math.max(0, parseInt(v.stock) || 0);
+    stock += qty;
+    const sz = v.size || 'ONESIZE';
+    size_stock[sz] = (size_stock[sz] || 0) + qty;
+  });
+  const sizes = Object.entries(size_stock)
+    .filter(([, qty]) => qty > 0)
+    .map(([s]) => s);
+  return { size_stock, sizes, stock };
+};
+
+const getAdminProducts = async (req, res, next) => {
+  try {
+    const {
+      page = 1,
+      limit = 25,
+      status = 'all',
+      category = 'all',
+      search = '',
+      sort = 'newest'
+    } = req.query;
+
+    const safePage = Math.max(1, parseInt(page) || 1);
+    const safeLimit = Math.min(100, Math.max(1, parseInt(limit) || 25));
+
+    let query = supabase
+      .from('products')
+      .select('*, categories(id, name, slug, image_url, sort_order), product_variants(*)', { count: 'exact' });
+
+    if (status && status !== 'all') {
+      if (status === 'published') {
+        query = query.or('status.eq.published,status.is.null');
+      } else {
+        query = query.eq('status', status);
+      }
+    }
+
+    if (category && category !== 'all') {
+      query = query.eq('category_id', category);
+    }
+
+    if (search && search.trim()) {
+      const term = search.trim();
+      query = query.or(`name.ilike.%${term}%,sku.ilike.%${term}%`);
+    }
+
+    if (sort === 'price-asc') {
+      query = query.order('base_price', { ascending: true });
+    } else if (sort === 'price-desc') {
+      query = query.order('base_price', { ascending: false });
+    } else if (sort === 'stock-asc') {
+      query = query.order('stock', { ascending: true });
+    } else {
+      query = query.order('created_at', { ascending: false });
+    }
+
+    const from = (safePage - 1) * safeLimit;
+    const to = from + safeLimit - 1;
+    query = query.range(from, to);
+
+    const [{ data: products, count, error }, { data: allStatuses }] = await Promise.all([
+      query,
+      supabase.from('products').select('status')
+    ]);
+
+    if (error) throw error;
+
+    const counts = { all: 0, published: 0, draft: 0, inactive: 0, archived: 0 };
+    (allStatuses || []).forEach((row) => {
+      counts.all += 1;
+      const st = row.status || 'published';
+      if (counts[st] !== undefined) counts[st] += 1;
+    });
+
+    res.json({
+      products: products || [],
+      total: count || 0,
+      page: safePage,
+      limit: safeLimit,
+      totalPages: Math.max(1, Math.ceil((count || 0) / safeLimit)),
+      counts
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 const createProduct = async (req, res, next) => {
   try {
     const productData = req.body;
     
-    // Upload files if provided
-    const imageUrls = [];
-    if (req.files && req.files.length > 0) {
-      for (const file of req.files) {
-        const url = await uploadToSupabase(file);
-        imageUrls.push(url);
-      }
-    }
+    // Upload files if provided (supports 'images' and 'color_images_<idx>')
+    const uploaded = await uploadGroupedFiles(req.files || []);
 
     // Parse JSON fields safely with optional defaults
-    const colors = req.body.colors ? (typeof req.body.colors === 'string' ? JSON.parse(req.body.colors) : req.body.colors) : [];
+    let colors = req.body.colors ? (typeof req.body.colors === 'string' ? JSON.parse(req.body.colors) : req.body.colors) : [];
     const tags = req.body.tags ? (typeof req.body.tags === 'string' ? JSON.parse(req.body.tags) : req.body.tags) : [];
     const attributes_data = req.body.attributes_data ? (typeof req.body.attributes_data === 'string' ? JSON.parse(req.body.attributes_data) : req.body.attributes_data) : {};
+    const variants = req.body.variants ? (typeof req.body.variants === 'string' ? JSON.parse(req.body.variants) : req.body.variants) : null;
 
-    // Sizing and inventory: completely optional!
-    let size_stock = {};
-    if (req.body.size_stock) {
-      size_stock = typeof req.body.size_stock === 'string' ? JSON.parse(req.body.size_stock) : req.body.size_stock;
+    // Attach per-colour uploaded images to matching colors entry
+    if (Array.isArray(colors)) {
+      colors = colors.map((c, idx) => {
+        const existingImgs = Array.isArray(c.images) ? c.images : [];
+        const newImgs = uploaded.colorImages[String(idx)] || [];
+        return {
+          ...c,
+          images: [...existingImgs, ...newImgs]
+        };
+      });
     }
 
-    const sizes = Object.entries(size_stock)
-      .filter(([, qty]) => Number(qty) > 0)
-      .map(([s]) => s);
-      
-    const stock = Object.values(size_stock).reduce((a, b) => a + Number(b), 0);
+    // Sizing and inventory: derive from variants when provided, otherwise from size_stock
+    let size_stock = {};
+    let sizes = [];
+    let stock = 0;
+
+    if (Array.isArray(variants) && variants.length > 0) {
+      const summary = summarizeVariants(variants);
+      size_stock = summary.size_stock;
+      sizes = summary.sizes;
+      stock = summary.stock;
+    } else if (req.body.size_stock) {
+      size_stock = typeof req.body.size_stock === 'string' ? JSON.parse(req.body.size_stock) : req.body.size_stock;
+      sizes = Object.entries(size_stock)
+        .filter(([, qty]) => Number(qty) > 0)
+        .map(([s]) => s);
+      stock = Object.values(size_stock).reduce((a, b) => a + Number(b), 0);
+    }
 
     // Dynamic NEW badge timestamps
     const status = productData.status || (productData.is_draft === 'true' || productData.is_draft === true ? 'draft' : 'published');
@@ -452,6 +574,15 @@ const createProduct = async (req, res, next) => {
     // Optional SKU generation if omitted
     const baseSlug = productData.slug || (productData.name ? productData.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') : `product-${Date.now()}`);
     const sku = productData.sku || `MNS-${baseSlug.substring(0, 4).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+    const parsedBodyImages = req.body.images
+      ? (typeof req.body.images === 'string' ? JSON.parse(req.body.images) : req.body.images)
+      : [];
+    let finalImages = uploaded.images.length > 0 ? [...parsedBodyImages, ...uploaded.images] : parsedBodyImages;
+    if (finalImages.length === 0 && Array.isArray(colors)) {
+      const firstColorWithImgs = colors.find((c) => Array.isArray(c.images) && c.images.length > 0);
+      if (firstColorWithImgs) finalImages = [...firstColorWithImgs.images];
+    }
 
     const { data: newProd, error } = await supabase.from('products').insert([{
       name: productData.name || 'Untitled Product',
@@ -467,7 +598,7 @@ const createProduct = async (req, res, next) => {
       sku,
       brand: productData.brand || 'MANSEEK',
       material: productData.material || null,
-      images: imageUrls.length > 0 ? imageUrls : (req.body.images ? (typeof req.body.images === 'string' ? JSON.parse(req.body.images) : req.body.images) : []),
+      images: finalImages,
       base_price: productData.base_price ? parseFloat(productData.base_price) : 0,
       sale_price: productData.sale_price ? parseFloat(productData.sale_price) : null,
       cost_price: productData.cost_price ? parseFloat(productData.cost_price) : null,
@@ -478,27 +609,31 @@ const createProduct = async (req, res, next) => {
       published_at,
       new_until: productData.new_until || null,
       is_new_manual: productData.is_new_manual !== undefined && productData.is_new_manual !== '' ? (productData.is_new_manual === 'true' || productData.is_new_manual === true) : null,
-      is_active: status !== 'inactive'
+      is_active: status !== 'inactive' && status !== 'archived'
     }]).select().single();
 
     if (error) throw error;
 
-    // Optional: create product_variants rows if variant matrix provided
-    if (req.body.variants) {
-      const variants = typeof req.body.variants === 'string' ? JSON.parse(req.body.variants) : req.body.variants;
-      if (Array.isArray(variants)) {
-        const vRows = variants.map(v => ({
+    // Create product_variants rows if variant matrix provided
+    if (Array.isArray(variants) && variants.length > 0) {
+      const vRows = variants.map((v, idx) => {
+        const colorPart = (v.color || 'STD').replace(/[^a-zA-Z0-9]/g, '').substring(0, 4).toUpperCase();
+        const sizePart = (v.size || 'OS').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        return {
           product_id: newProd.id,
           size: v.size || 'ONESIZE',
           color: v.color || null,
-          stock: parseInt(v.stock) || 0,
-          sku: v.sku || `${sku}-${v.size || '1'}`,
-          price_override: v.price_override ? parseFloat(v.price_override) : null,
-          sale_price_override: v.sale_price_override ? parseFloat(v.sale_price_override) : null,
-          option_matrix: v.option_matrix || {}
-        }));
-        await supabase.from('product_variants').insert(vRows);
-      }
+          stock: Math.max(0, parseInt(v.stock) || 0),
+          sku: v.sku || `${sku}-${colorPart}-${sizePart}-${idx + 1}`,
+          barcode: v.barcode || null,
+          price_override: v.price_override !== undefined && v.price_override !== '' && v.price_override !== null ? parseFloat(v.price_override) : null,
+          sale_price_override: v.sale_price_override !== undefined && v.sale_price_override !== '' && v.sale_price_override !== null ? parseFloat(v.sale_price_override) : null,
+          is_active: v.is_active !== false,
+          option_matrix: v.option_matrix || (v.color_hex ? { color_hex: v.color_hex } : {})
+        };
+      });
+      const { error: varErr } = await supabase.from('product_variants').insert(vRows);
+      if (varErr) throw varErr;
     }
 
     // Initial stock movement record
@@ -557,8 +692,10 @@ const updateProduct = async (req, res, next) => {
           updateFields.published_at = new Date().toISOString();
         }
         updateFields.is_active = true;
-      } else if (productData.status === 'inactive') {
+      } else if (productData.status === 'inactive' || productData.status === 'archived') {
         updateFields.is_active = false;
+      } else if (productData.status === 'draft') {
+        updateFields.is_active = true;
       }
     }
 
@@ -569,8 +706,18 @@ const updateProduct = async (req, res, next) => {
       updateFields.new_until = productData.new_until || null;
     }
 
+    const uploaded = await uploadGroupedFiles(req.files || []);
+
     if (productData.colors !== undefined) {
-      updateFields.colors = typeof productData.colors === 'string' ? JSON.parse(productData.colors) : productData.colors;
+      let parsedColors = typeof productData.colors === 'string' ? JSON.parse(productData.colors) : productData.colors;
+      if (Array.isArray(parsedColors)) {
+        parsedColors = parsedColors.map((c, idx) => {
+          const existingImgs = Array.isArray(c.images) ? c.images : [];
+          const newImgs = uploaded.colorImages[String(idx)] || [];
+          return { ...c, images: [...existingImgs, ...newImgs] };
+        });
+      }
+      updateFields.colors = parsedColors;
     }
     if (productData.tags !== undefined) {
       updateFields.tags = typeof productData.tags === 'string' ? JSON.parse(productData.tags) : productData.tags;
@@ -579,8 +726,60 @@ const updateProduct = async (req, res, next) => {
       updateFields.attributes_data = typeof productData.attributes_data === 'string' ? JSON.parse(productData.attributes_data) : productData.attributes_data;
     }
 
-    // Size stock updates
-    if (productData.size_stock !== undefined) {
+    // Variants sync (when variants payload is supplied)
+    if (productData.variants !== undefined) {
+      const incomingVariants = typeof productData.variants === 'string' ? JSON.parse(productData.variants) : productData.variants;
+      if (Array.isArray(incomingVariants)) {
+        const { data: existingVariants } = await supabase
+          .from('product_variants')
+          .select('id')
+          .eq('product_id', id);
+
+        const existingIds = new Set((existingVariants || []).map((v) => v.id));
+        const keepIds = new Set();
+
+        const baseSku = productData.sku || `MNS-${id.substring(0, 6).toUpperCase()}`;
+
+        for (let idx = 0; idx < incomingVariants.length; idx++) {
+          const v = incomingVariants[idx];
+          const colorPart = (v.color || 'STD').replace(/[^a-zA-Z0-9]/g, '').substring(0, 4).toUpperCase();
+          const sizePart = (v.size || 'OS').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+          const payload = {
+            product_id: id,
+            size: v.size || 'ONESIZE',
+            color: v.color || null,
+            stock: Math.max(0, parseInt(v.stock) || 0),
+            sku: v.sku || `${baseSku}-${colorPart}-${sizePart}-${idx + 1}`,
+            barcode: v.barcode || null,
+            price_override: v.price_override !== undefined && v.price_override !== '' && v.price_override !== null ? parseFloat(v.price_override) : null,
+            sale_price_override: v.sale_price_override !== undefined && v.sale_price_override !== '' && v.sale_price_override !== null ? parseFloat(v.sale_price_override) : null,
+            is_active: v.is_active !== false,
+            option_matrix: v.option_matrix || (v.color_hex ? { color_hex: v.color_hex } : {}),
+            updated_at: new Date().toISOString()
+          };
+
+          if (v.id && existingIds.has(v.id)) {
+            keepIds.add(v.id);
+            const { error: uErr } = await supabase.from('product_variants').update(payload).eq('id', v.id);
+            if (uErr) throw uErr;
+          } else {
+            const { error: iErr } = await supabase.from('product_variants').insert([payload]);
+            if (iErr) throw iErr;
+          }
+        }
+
+        const toDelete = [...existingIds].filter((eid) => !keepIds.has(eid));
+        if (toDelete.length > 0) {
+          await supabase.from('product_variants').delete().in('id', toDelete);
+        }
+
+        const summary = summarizeVariants(incomingVariants);
+        updateFields.size_stock = summary.size_stock;
+        updateFields.sizes = summary.sizes;
+        updateFields.stock = summary.stock;
+      }
+    } else if (productData.size_stock !== undefined) {
+      // Legacy size stock updates
       const size_stock = typeof productData.size_stock === 'string' ? JSON.parse(productData.size_stock) : productData.size_stock;
       updateFields.size_stock = size_stock;
       updateFields.sizes = Object.entries(size_stock).filter(([, qty]) => Number(qty) > 0).map(([s]) => s);
@@ -588,22 +787,19 @@ const updateProduct = async (req, res, next) => {
     }
 
     // Handle image uploads
-    if (req.files && req.files.length > 0) {
-      const imageUrls = [];
-      for (const file of req.files) {
-        const url = await uploadToSupabase(file);
-        imageUrls.push(url);
-      }
-      updateFields.images = imageUrls;
-    } else if (productData.images !== undefined) {
-      updateFields.images = typeof productData.images === 'string' ? JSON.parse(productData.images) : productData.images;
+    const parsedBodyImages = productData.images !== undefined
+      ? (typeof productData.images === 'string' ? JSON.parse(productData.images) : productData.images)
+      : undefined;
+
+    if (uploaded.images.length > 0 || parsedBodyImages !== undefined) {
+      updateFields.images = [...(parsedBodyImages || []), ...uploaded.images];
     }
 
     const { data, error } = await supabase
       .from('products')
       .update(updateFields)
       .eq('id', id)
-      .select()
+      .select('*, categories(id, name, slug, image_url, sort_order), product_variants(*)')
       .single();
 
     if (error) throw error;
@@ -1150,6 +1346,7 @@ module.exports = {
   createAttribute,
   createAttributeOption,
   deleteAttributeOption,
+  getAdminProducts,
   createProduct,
   updateProduct,
   duplicateProduct,

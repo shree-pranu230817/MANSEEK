@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useCart } from "@/store/cart";
+import { useCart, getCartItemKey } from "@/store/cart";
 import { formatINR } from "@/lib/format";
+import { useStoreSettings, calculateShipping } from "@/lib/settings";
 import { MSButton } from "@/components/ms/Button";
 import { Minus, Plus, Trash2 } from "lucide-react";
 
@@ -14,7 +15,10 @@ function CartPage() {
   const subtotal = useCart((s) => s.subtotal());
   const update = useCart((s) => s.updateQuantity);
   const remove = useCart((s) => s.removeItem);
-  const shipping = subtotal > 999 || subtotal === 0 ? 0 : 99;
+  const settings = useStoreSettings();
+  const threshold = settings.free_shipping_threshold;
+  const shipping = calculateShipping(subtotal, threshold, settings.standard_shipping_charge);
+  const remaining = Math.max(0, threshold - subtotal);
 
   return (
     <div className="mx-auto max-w-[1200px] px-4 lg:px-8 py-12">
@@ -28,18 +32,18 @@ function CartPage() {
         <div className="grid lg:grid-cols-[1fr_360px] gap-10">
           <div className="space-y-4">
             {items.map((i) => (
-              <div key={i.productId + i.size} className="flex gap-4 p-4 bg-off-black border border-dark-gray rounded-md">
+              <div key={getCartItemKey(i)} className="flex gap-4 p-4 bg-off-black border border-dark-gray rounded-md">
                 <img src={i.image} alt={i.name} className="h-28 w-24 object-cover rounded-sm" />
                 <div className="flex-1">
                   <p className="font-display text-2xl">{i.name}</p>
                   <p className="text-xs text-light-gray tracking-widest uppercase mt-1">Size {i.size} · {i.color}</p>
                   <div className="mt-4 flex items-center gap-4">
                     <div className="flex items-center border border-dark-gray rounded-sm">
-                      <button onClick={() => update(i.productId, i.size, i.quantity - 1)} className="h-9 w-9 grid place-items-center hover:text-lime"><Minus className="h-3.5 w-3.5" /></button>
+                      <button onClick={() => update(i.productId, i.size, i.quantity - 1, i.variantId, i.color)} className="h-9 w-9 grid place-items-center hover:text-lime"><Minus className="h-3.5 w-3.5" /></button>
                       <span className="w-8 text-center text-sm">{i.quantity}</span>
-                      <button onClick={() => update(i.productId, i.size, i.quantity + 1)} className="h-9 w-9 grid place-items-center hover:text-lime"><Plus className="h-3.5 w-3.5" /></button>
+                      <button onClick={() => update(i.productId, i.size, i.quantity + 1, i.variantId, i.color)} className="h-9 w-9 grid place-items-center hover:text-lime"><Plus className="h-3.5 w-3.5" /></button>
                     </div>
-                    <button onClick={() => remove(i.productId, i.size)} className="text-mid-gray hover:text-danger inline-flex items-center gap-1 text-xs"><Trash2 className="h-3.5 w-3.5" /> Remove</button>
+                    <button onClick={() => remove(i.productId, i.size, i.variantId, i.color)} className="text-mid-gray hover:text-danger inline-flex items-center gap-1 text-xs"><Trash2 className="h-3.5 w-3.5" /> Remove</button>
                   </div>
                 </div>
                 <p className="font-display text-2xl text-lime">{formatINR(i.price * i.quantity)}</p>
@@ -51,6 +55,11 @@ function CartPage() {
             <div className="space-y-3 text-sm">
               <Row label="Subtotal" value={formatINR(subtotal)} />
               <Row label="Shipping" value={shipping === 0 ? "FREE" : formatINR(shipping)} />
+              <p className="text-xs text-light-gray pt-1">
+                {remaining === 0
+                  ? <span className="text-lime">Free delivery unlocked!</span>
+                  : <>Add <span className="text-white">{formatINR(remaining)}</span> more for free delivery (orders above {formatINR(threshold)}).</>}
+              </p>
               <div className="h-px bg-dark-gray my-3" />
               <Row label="Total" value={formatINR(subtotal + shipping)} big />
             </div>

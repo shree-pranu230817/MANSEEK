@@ -16,10 +16,10 @@ const adjustStock = async ({ productId, variantId = null, delta, reason = 'manua
       throw new Error(`Product ${productId} not found: ${prodErr?.message}`);
     }
 
-    let stockAfter = (product.stock || 0) + delta;
-    if (stockAfter < 0) stockAfter = 0;
+    let stockAfter = Math.max(0, (product.stock || 0) + delta);
+    let movementStockAfter = stockAfter;
 
-    // 2. If variant specified, adjust variant stock
+    // 2. If variant specified, adjust variant stock and recompute parent totals
     if (variantId) {
       const { data: variant } = await supabase
         .from('product_variants')
@@ -28,30 +28,56 @@ const adjustStock = async ({ productId, variantId = null, delta, reason = 'manua
         .single();
 
       if (variant) {
-        let vStockAfter = (variant.stock || 0) + delta;
-        if (vStockAfter < 0) vStockAfter = 0;
+        const vStockAfter = Math.max(0, (variant.stock || 0) + delta);
+        movementStockAfter = vStockAfter;
         await supabase
           .from('product_variants')
           .update({ stock: vStockAfter, updated_at: new Date().toISOString() })
           .eq('id', variantId);
 
-        // sync size_stock if size present
-        if (variant.size && product.size_stock) {
-          const currentSizeStock = { ...product.size_stock };
-          currentSizeStock[variant.size] = Math.max(0, (currentSizeStock[variant.size] || 0) + delta);
+        const { data: allVariants } = await supabase
+          .from('product_variants')
+          .select('size, stock, is_active')
+          .eq('product_id', productId);
+
+        if (Array.isArray(allVariants) && allVariants.length > 0) {
+          const nextSizeStock = {};
+          let totalVariantStock = 0;
+          allVariants.forEach((v) => {
+            if (v.is_active === false) return;
+            const qty = Math.max(0, Number(v.stock) || 0);
+            totalVariantStock += qty;
+            if (v.size) {
+              nextSizeStock[v.size] = (nextSizeStock[v.size] || 0) + qty;
+            }
+          });
+          const nextSizes = Object.entries(nextSizeStock)
+            .filter(([, qty]) => qty > 0)
+            .map(([s]) => s);
+          stockAfter = totalVariantStock;
           await supabase
             .from('products')
-            .update({ size_stock: currentSizeStock })
+            .update({ stock: stockAfter, size_stock: nextSizeStock, sizes: nextSizes })
+            .eq('id', productId);
+        } else {
+          await supabase
+            .from('products')
+            .update({ stock: stockAfter })
             .eq('id', productId);
         }
+      } else {
+        await supabase
+          .from('products')
+          .update({ stock: stockAfter })
+          .eq('id', productId);
       }
+    } else {
+      // 3. Update main product stock
+      await supabase
+        .from('products')
+        .update({ stock: stockAfter })
+        .eq('id', productId);
     }
-
-    // 3. Update main product stock
-    await supabase
-      .from('products')
-      .update({ stock: stockAfter })
-      .eq('id', productId);
 
     // 4. Log to stock_movements
     const { data: movement, error: movErr } = await supabase
@@ -60,7 +86,7 @@ const adjustStock = async ({ productId, variantId = null, delta, reason = 'manua
         product_id: productId,
         variant_id: variantId,
         delta,
-        stock_after: stockAfter,
+        stock_after: movementStockAfter,
         reason,
         order_id: orderId,
         note,
@@ -91,13 +117,30 @@ const deductOrderStock = async (orderId, items, userId = null) => {
     const delta = -qty;
 
     try {
+      let resolvedVariantId = item.variantId || null;
+      if (!resolvedVariantId && item.productId && item.size) {
+        let vQuery = supabase
+          .from('product_variants')
+          .select('id')
+          .eq('product_id', item.productId)
+          .eq('size', item.size)
+          .neq('is_active', false);
+        if (item.color) {
+          vQuery = vQuery.eq('color', item.color);
+        }
+        const { data: matchedVariants } = await vQuery.limit(1);
+        if (matchedVariants?.[0]?.id) {
+          resolvedVariantId = matchedVariants[0].id;
+        }
+      }
+
       await adjustStock({
         productId: item.productId,
-        variantId: item.variantId || null,
+        variantId: resolvedVariantId,
         delta,
         reason: 'order_sale',
         orderId,
-        note: `Order item purchased: ${item.name} (${item.size || 'std'}) x${qty}`,
+        note: `Order item purchased: ${item.name} (${item.color ? item.color + ' / ' : ''}${item.size || 'std'}) x${qty}`,
         userId
       });
     } catch (err) {

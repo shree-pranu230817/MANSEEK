@@ -30,6 +30,7 @@ app.use('/api/wishlist', require('./routes/wishlist'));
 app.use('/api/cart', require('./routes/cart'));
 app.use('/api/newsletter', require('./routes/newsletter'));
 app.use('/api/marquee', require('./routes/marquee'));
+app.use('/api/settings', require('./routes/settings'));
 app.use('/api/admin', require('./routes/admin'));
 
 // Health check

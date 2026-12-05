@@ -5,9 +5,10 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Check } from "lucide-react";
 import { toast } from "sonner";
-import { useCart } from "@/store/cart";
+import { useCart, getCartItemKey } from "@/store/cart";
 import { useAuth } from "@/store/auth";
 import { formatINR } from "@/lib/format";
+import { useStoreSettings, calculateShipping } from "@/lib/settings";
 import { MSButton } from "@/components/ms/Button";
 import { cn } from "@/lib/utils";
 
@@ -39,7 +40,10 @@ function Checkout() {
   const user = useAuth((s) => s.user);
   const token = useAuth((s) => s.token);
   const router = useRouter();
-  const shipping = subtotal > 999 || subtotal === 0 ? 0 : 99;
+  const settings = useStoreSettings();
+  const threshold = settings.free_shipping_threshold;
+  const shipping = calculateShipping(subtotal, threshold, settings.standard_shipping_charge);
+  const remaining = Math.max(0, threshold - subtotal);
   const total = subtotal + shipping;
 
   const form = useForm<AddressForm>({ 
@@ -183,11 +187,11 @@ function Checkout() {
               <p className="font-display text-2xl tracking-widest mb-4">REVIEW</p>
               <div className="space-y-3 mb-6">
                 {items.map((i) => (
-                  <div key={i.productId + i.size} className="flex gap-3 items-center">
+                  <div key={getCartItemKey(i)} className="flex gap-3 items-center">
                     <img src={i.image} className="h-16 w-14 object-cover rounded-sm" alt="" />
                     <div className="flex-1">
                       <p className="font-medium">{i.name}</p>
-                      <p className="text-xs text-light-gray">Size {i.size} · Qty {i.quantity}</p>
+                      <p className="text-xs text-light-gray">Size {i.size}{i.color ? ` · ${i.color}` : ""} · Qty {i.quantity}</p>
                     </div>
                     <p className="text-lime font-display text-lg">{formatINR(i.price * i.quantity)}</p>
                   </div>
@@ -221,6 +225,11 @@ function Checkout() {
           <div className="space-y-2 text-sm">
             <div className="flex justify-between"><span className="text-light-gray">Subtotal</span><span>{formatINR(subtotal)}</span></div>
             <div className="flex justify-between"><span className="text-light-gray">Shipping</span><span>{shipping === 0 ? "FREE" : formatINR(shipping)}</span></div>
+            <p className="text-xs text-light-gray pt-1">
+              {remaining === 0
+                ? <span className="text-lime">Free delivery unlocked!</span>
+                : <>Add <span className="text-white">{formatINR(remaining)}</span> more for free delivery (above {formatINR(threshold)}).</>}
+            </p>
             <div className="h-px bg-dark-gray my-2" />
             <div className="flex justify-between items-baseline"><span className="text-light-gray uppercase tracking-widest text-xs">Total</span><span className="font-display text-3xl text-lime">{formatINR(total)}</span></div>
           </div>

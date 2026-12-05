@@ -94,7 +94,7 @@ function Home() {
               transition={{ delay: 0.7 }}
               className="mt-8 max-w-md text-light-gray leading-relaxed font-display tracking-widest text-lg text-lime"
             >
-              Print your Street Wear Spirit With ManSeek
+              Wear your streetwear spirit with MANSEEK
             </motion.p>
             <motion.div
               initial={{ opacity: 0, y: 10 }}

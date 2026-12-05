@@ -12,8 +12,9 @@ router.get('/dashboard/stats', adminController.getDashboardStats);
 router.get('/analytics', adminController.getAnalyticsOverview);
 
 // Products & Lifecycle
-router.post('/products', upload.array('images', 5), adminController.createProduct);
-router.put('/products/:id', upload.array('images', 5), adminController.updateProduct);
+router.get('/products', adminController.getAdminProducts);
+router.post('/products', upload.any(), adminController.createProduct);
+router.put('/products/:id', upload.any(), adminController.updateProduct);
 router.delete('/products/:id', adminController.deleteProduct);
 router.post('/products/:id/duplicate', adminController.duplicateProduct);
 router.post('/products/bulk', adminController.bulkUpdateProducts);

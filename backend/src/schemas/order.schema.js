@@ -2,6 +2,8 @@ const { z } = require('zod');
 
 const orderItemSchema = z.object({
   productId: z.string().uuid("Invalid product ID"),
+  variantId: z.string().uuid("Invalid variant ID").optional().nullable(),
+  sku: z.string().optional().nullable(),
   size: z.string(),
   color: z.string().optional(),
   quantity: z.number().int().min(1)

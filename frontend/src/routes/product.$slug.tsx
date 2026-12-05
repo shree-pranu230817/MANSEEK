@@ -4,6 +4,7 @@ import { Star, Minus, Plus, ChevronDown, Truck, Ruler, X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { formatINR } from "@/lib/format";
+import { useStoreSettings } from "@/lib/settings";
 import { MSButton } from "@/components/ms/Button";
 import { ProductCard } from "@/components/ms/ProductCard";
 import { useCart } from "@/store/cart";
@@ -59,14 +60,108 @@ export const Route = createFileRoute("/product/$slug")({
 function ProductDetail() {
   const { product, related } = Route.useLoaderData();
   const router = useRouter();
+  const settings = useStoreSettings();
+  const freeShippingThreshold = settings.free_shipping_threshold;
+
+  const activeVariants: any[] = Array.isArray(product.product_variants)
+    ? product.product_variants.filter((v: any) => v.is_active !== false)
+    : [];
+  const hasVariants = activeVariants.length > 0;
+
+  // Merge product.colors with any colours present on active variants
+  const availableColors: { name: string; hex: string; images?: string[] }[] = (() => {
+    const baseColors = Array.isArray(product.colors) ? [...product.colors] : [];
+    const seen = new Set(baseColors.map((c) => (c.name || "").toLowerCase()));
+    activeVariants.forEach((v) => {
+      const cName = v.color || "";
+      if (cName && !seen.has(cName.toLowerCase())) {
+        seen.add(cName.toLowerCase());
+        baseColors.push({
+          name: cName,
+          hex: v.option_matrix?.color_hex || "#333333",
+          images: v.option_matrix?.images || [],
+        });
+      }
+    });
+    return baseColors;
+  })();
+
   const [activeImg, setActiveImg] = useState(0);
   const [size, setSize] = useState<string | null>(null);
-  const [color, setColor] = useState(Array.isArray(product.colors) && product.colors.length > 0 ? product.colors[0].name : "Standard");
+  const [color, setColor] = useState(
+    availableColors.length > 0 ? availableColors[0].name : "Standard"
+  );
   const [qty, setQty] = useState(1);
   const [showSizeGuide, setShowSizeGuide] = useState(false);
   const addItem = useCart((s) => s.addItem);
   const openCart = useUI((s) => s.openCart);
-  const soldOut = product.stock === 0 || product.badge === "SOLD OUT";
+
+  // Colour-specific gallery images when available, falling back to product.images
+  const selectedColorObj = availableColors.find(
+    (c) => c.name?.toLowerCase() === (color || "").toLowerCase()
+  );
+  const displayedImages: string[] =
+    Array.isArray(selectedColorObj?.images) && selectedColorObj!.images!.length > 0
+      ? selectedColorObj!.images!
+      : Array.isArray(product.images) && product.images.length > 0
+      ? product.images
+      : ["/images/prod-1.jpg"];
+
+  // Sizes available for the selected colour (or legacy product.sizes)
+  const variantsForColor = hasVariants
+    ? activeVariants.filter(
+        (v) => !v.color || v.color.toLowerCase() === (color || "").toLowerCase()
+      )
+    : [];
+
+  const availableSizesForColor: string[] = hasVariants
+    ? Array.from(new Set(variantsForColor.map((v) => v.size).filter(Boolean)))
+    : Array.isArray(product.sizes)
+    ? product.sizes
+    : [];
+
+  // Keep selected size valid when switching colours
+  useEffect(() => {
+    if (!hasVariants) return;
+    if (size && !availableSizesForColor.includes(size)) {
+      const firstInStock = variantsForColor.find((v) => (v.stock || 0) > 0)?.size || null;
+      setSize(firstInStock);
+    }
+  }, [color]);
+
+  const selectedVariant = hasVariants
+    ? variantsForColor.find((v) => v.size === size) ||
+      (availableSizesForColor.length === 1 ? variantsForColor[0] : null)
+    : null;
+
+  const activePrice = selectedVariant
+    ? Number(
+        selectedVariant.sale_price_override ??
+          selectedVariant.price_override ??
+          product.price
+      )
+    : Number(product.price);
+
+  const activeOldPrice = selectedVariant?.price_override
+    ? selectedVariant.sale_price_override &&
+      Number(selectedVariant.sale_price_override) < Number(selectedVariant.price_override)
+      ? Number(selectedVariant.price_override)
+      : null
+    : product.oldPrice;
+
+  const selectedComboStock = hasVariants
+    ? selectedVariant
+      ? Number(selectedVariant.stock || 0)
+      : variantsForColor.reduce((sum, v) => sum + Number(v.stock || 0), 0)
+    : size && product.size_stock?.[size] !== undefined
+    ? Number(product.size_stock[size])
+    : Number(product.stock || 0);
+
+  const soldOut =
+    product.stock === 0 ||
+    product.badge === "SOLD OUT" ||
+    (hasVariants && variantsForColor.every((v) => (v.stock || 0) <= 0)) ||
+    (selectedVariant ? (selectedVariant.stock || 0) <= 0 : false);
 
   // Reviews state & handler
   const [reviewsList, setReviewsList] = useState<any[]>([]);
@@ -122,19 +217,29 @@ function ProductDetail() {
 
   const onAdd = (buyNow = false) => {
     if (soldOut) return;
-    const hasSizes = Array.isArray(product.sizes) && product.sizes.length > 0;
+    const hasSizes = availableSizesForColor.length > 0;
     if (hasSizes && !size) {
       toast.error("Pick a size");
       return;
     }
-    const chosenSize = size || (hasSizes ? product.sizes[0] : "ONESIZE");
-    const chosenColor = color || (Array.isArray(product.colors) && product.colors.length > 0 ? product.colors[0].name : "Standard");
+    const chosenSize = size || (hasSizes ? availableSizesForColor[0] : "ONESIZE");
+    const chosenColor = color || (availableColors.length > 0 ? availableColors[0].name : "Standard");
+    if (hasVariants && (!selectedVariant || (selectedVariant.stock || 0) < qty)) {
+      toast.error(
+        selectedVariant
+          ? `Only ${selectedVariant.stock || 0} left in ${chosenColor} / ${chosenSize}`
+          : "Selected colour/size combination is unavailable"
+      );
+      return;
+    }
     addItem({
       productId: product.id,
+      variantId: selectedVariant?.id,
+      sku: selectedVariant?.sku || product.sku,
       slug: product.slug,
       name: product.name,
-      image: product.images?.[0] || "",
-      price: product.price,
+      image: displayedImages[0] || "",
+      price: activePrice,
       size: chosenSize,
       color: chosenColor,
       quantity: qty,
@@ -159,19 +264,19 @@ function ProductDetail() {
         {/* Gallery */}
         <div>
           <motion.div
-            key={activeImg}
+            key={`${color}-${activeImg}`}
             initial={{ opacity: 0.6 }}
             animate={{ opacity: 1 }}
             className="aspect-[3/4] bg-charcoal rounded-md overflow-hidden"
           >
             <img
-              src={product.images[activeImg]}
+              src={displayedImages[activeImg] || displayedImages[0]}
               alt={product.name}
               className="h-full w-full object-cover"
             />
           </motion.div>
           <div className="mt-3 grid grid-cols-4 gap-3">
-            {product.images.map((img: string, i: number) => (
+            {displayedImages.map((img: string, i: number) => (
               <button
                 key={i}
                 onClick={() => setActiveImg(i)}
@@ -212,25 +317,31 @@ function ProductDetail() {
 
           <div className="mt-5 flex items-baseline gap-3">
             <span className="font-display text-4xl text-lime">
-              {formatINR(product.price)}
+              {formatINR(activePrice)}
             </span>
-            {product.oldPrice && (
+            {activeOldPrice && (
               <span className="text-mid-gray line-through">
-                {formatINR(product.oldPrice)}
+                {formatINR(activeOldPrice)}
               </span>
             )}
-            {product.oldPrice && (
+            {activeOldPrice && (
               <span className="text-success text-sm font-medium">
-                {Math.round((1 - product.price / product.oldPrice) * 100)}% OFF
+                {Math.round((1 - activePrice / activeOldPrice) * 100)}% OFF
               </span>
             )}
           </div>
+          <p className="mt-2 text-xs text-light-gray flex items-center gap-1.5">
+            <Truck className="h-3.5 w-3.5 text-lime shrink-0" />
+            <span>Free delivery on orders above {formatINR(freeShippingThreshold)}</span>
+          </p>
 
           {/* Size (Optional) */}
-          {Array.isArray(product.sizes) && product.sizes.length > 0 && (
+          {availableSizesForColor.length > 0 && (
             <div className="mt-8">
               <div className="flex items-center justify-between mb-3">
-                <p className="font-display tracking-widest text-sm">SIZE</p>
+                <p className="font-display tracking-widest text-sm">
+                  SIZE{size ? ` · ${size}` : ""}
+                </p>
                 <button
                   onClick={() => setShowSizeGuide(true)}
                   className="text-xs text-light-gray hover:text-lime inline-flex items-center gap-1 transition-colors"
@@ -239,8 +350,13 @@ function ProductDetail() {
                 </button>
               </div>
               <div className="flex flex-wrap gap-2">
-                {product.sizes.map((s: string) => {
-                  const sizeQty: number = product.size_stock?.[s] ?? 1;
+                {availableSizesForColor.map((s: string) => {
+                  const variantForSize = hasVariants
+                    ? variantsForColor.find((v) => v.size === s)
+                    : null;
+                  const sizeQty: number = hasVariants
+                    ? Number(variantForSize?.stock ?? 0)
+                    : (product.size_stock?.[s] ?? 1);
                   const isOutOfStock = sizeQty === 0;
                   return (
                     <button
@@ -267,26 +383,37 @@ function ProductDetail() {
                   );
                 })}
               </div>
+              {size && (
+                <p className="mt-2 text-xs text-light-gray">
+                  {selectedComboStock > 0
+                    ? `${selectedComboStock} in stock for ${color} / ${size}`
+                    : `Out of stock for ${color} / ${size}`}
+                </p>
+              )}
             </div>
           )}
 
           {/* Color (Optional) */}
-          {Array.isArray(product.colors) && product.colors.length > 0 && (
+          {availableColors.length > 0 && (
             <div className="mt-6">
               <p className="font-display tracking-widest text-sm mb-3">
                 COLOR · <span className="text-light-gray font-sans normal-case">{color}</span>
               </p>
               <div className="flex gap-2">
-                {product.colors.map((c: { name: string; hex: string }) => (
+                {availableColors.map((c) => (
                   <button
                     key={c.name}
-                    onClick={() => setColor(c.name)}
+                    onClick={() => {
+                      setColor(c.name);
+                      setActiveImg(0);
+                    }}
                     className={cn(
                       "h-10 w-10 rounded-full border-2 transition",
                       color === c.name ? "border-lime" : "border-dark-gray hover:border-white",
                     )}
                     style={{ background: c.hex }}
                     aria-label={c.name}
+                    title={c.name}
                   />
                 ))}
               </div>
@@ -335,7 +462,7 @@ function ProductDetail() {
               { t: "Description", c: product.description, icon: null },
               {
                 t: "Shipping",
-                c: "Free shipping on orders above ₹999. Standard delivery 3–6 days. Express 1–2 days.",
+                c: `Free shipping on orders above ${formatINR(freeShippingThreshold)}. Standard delivery 3–6 days. Express 1–2 days.`,
                 icon: <Truck className="h-4 w-4" />,
               },
             ].map((a) => (

@@ -14,11 +14,15 @@ export type CartItem = {
   quantity: number;
 };
 
+export function getCartItemKey(item: Pick<CartItem, "productId" | "variantId" | "color" | "size">) {
+  return `${item.productId}::${item.variantId || ""}::${(item.color || "").toLowerCase()}::${item.size || "ONESIZE"}`;
+}
+
 type CartState = {
   items: CartItem[];
   addItem: (item: CartItem) => void;
-  removeItem: (productId: string, size?: string) => void;
-  updateQuantity: (productId: string, size: string | undefined, qty: number) => void;
+  removeItem: (productId: string, size?: string, variantId?: string, color?: string) => void;
+  updateQuantity: (productId: string, size: string | undefined, qty: number, variantId?: string, color?: string) => void;
   clearCart: () => void;
   totalItems: () => number;
   subtotal: () => number;
@@ -31,9 +35,8 @@ export const useCart = create<CartState>()(
       addItem: (item) =>
         set((state) => {
           const itemSize = item.size || "ONESIZE";
-          const idx = state.items.findIndex(
-            (i) => i.productId === item.productId && (i.size || "ONESIZE") === itemSize && i.variantId === item.variantId,
-          );
+          const targetKey = getCartItemKey({ ...item, size: itemSize });
+          const idx = state.items.findIndex((i) => getCartItemKey(i) === targetKey);
           if (idx >= 0) {
             const next = [...state.items];
             next[idx] = { ...next[idx], quantity: next[idx].quantity + item.quantity };
@@ -41,18 +44,25 @@ export const useCart = create<CartState>()(
           }
           return { items: [...state.items, { ...item, size: itemSize }] };
         }),
-      removeItem: (productId, size) =>
+      removeItem: (productId, size, variantId, color) =>
         set((s) => ({
-          items: s.items.filter((i) => !(i.productId === productId && (i.size || "ONESIZE") === (size || "ONESIZE"))),
+          items: s.items.filter((i) => {
+            if (variantId !== undefined || color !== undefined) {
+              return getCartItemKey(i) !== getCartItemKey({ productId, size, variantId, color });
+            }
+            return !(i.productId === productId && (i.size || "ONESIZE") === (size || "ONESIZE"));
+          }),
         })),
-      updateQuantity: (productId, size, qty) =>
+      updateQuantity: (productId, size, qty, variantId, color) =>
         set((s) => ({
           items: s.items
-            .map((i) =>
-              i.productId === productId && (i.size || "ONESIZE") === (size || "ONESIZE")
-                ? { ...i, quantity: Math.max(1, qty) }
-                : i,
-            )
+            .map((i) => {
+              const matches =
+                variantId !== undefined || color !== undefined
+                  ? getCartItemKey(i) === getCartItemKey({ productId, size, variantId, color })
+                  : i.productId === productId && (i.size || "ONESIZE") === (size || "ONESIZE");
+              return matches ? { ...i, quantity: Math.max(1, qty) } : i;
+            })
             .filter((i) => i.quantity > 0),
         })),
       clearCart: () => set({ items: [] }),

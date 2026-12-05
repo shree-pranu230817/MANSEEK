@@ -1,9 +1,10 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { Link } from "@tanstack/react-router";
 import { X, Minus, Plus, Trash2 } from "lucide-react";
-import { useCart } from "@/store/cart";
+import { useCart, getCartItemKey } from "@/store/cart";
 import { useUI } from "@/store/ui";
 import { formatINR } from "@/lib/format";
+import { useStoreSettings } from "@/lib/settings";
 import { MSButton } from "./Button";
 
 export function CartDrawer() {
@@ -13,6 +14,9 @@ export function CartDrawer() {
   const subtotal = useCart((s) => s.subtotal());
   const update = useCart((s) => s.updateQuantity);
   const remove = useCart((s) => s.removeItem);
+  const settings = useStoreSettings();
+  const threshold = settings.free_shipping_threshold;
+  const remaining = Math.max(0, threshold - subtotal);
 
   return (
     <AnimatePresence>
@@ -55,7 +59,7 @@ export function CartDrawer() {
               <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
                 {items.map((item) => (
                   <div
-                    key={item.productId + item.size}
+                    key={getCartItemKey(item)}
                     className="flex gap-4 pb-4 border-b border-dark-gray"
                   >
                     <img
@@ -74,7 +78,7 @@ export function CartDrawer() {
                         <div className="flex items-center border border-dark-gray rounded-sm">
                           <button
                             onClick={() =>
-                              update(item.productId, item.size, item.quantity - 1)
+                              update(item.productId, item.size, item.quantity - 1, item.variantId, item.color)
                             }
                             className="h-8 w-8 grid place-items-center hover:text-lime"
                           >
@@ -83,7 +87,7 @@ export function CartDrawer() {
                           <span className="w-8 text-center text-sm">{item.quantity}</span>
                           <button
                             onClick={() =>
-                              update(item.productId, item.size, item.quantity + 1)
+                              update(item.productId, item.size, item.quantity + 1, item.variantId, item.color)
                             }
                             className="h-8 w-8 grid place-items-center hover:text-lime"
                           >
@@ -96,7 +100,7 @@ export function CartDrawer() {
                       </div>
                     </div>
                     <button
-                      onClick={() => remove(item.productId, item.size)}
+                      onClick={() => remove(item.productId, item.size, item.variantId, item.color)}
                       className="text-mid-gray hover:text-danger h-6"
                       aria-label="Remove"
                     >
@@ -121,8 +125,10 @@ export function CartDrawer() {
                     {formatINR(subtotal)}
                   </span>
                 </div>
-                <p className="text-xs text-mid-gray">
-                  Shipping & taxes calculated at checkout.
+                <p className="text-xs text-light-gray">
+                  {remaining === 0
+                    ? <span className="text-lime font-medium">You have unlocked FREE delivery!</span>
+                    : <>Add <span className="text-white font-medium">{formatINR(remaining)}</span> more for FREE delivery (above {formatINR(threshold)}).</>}
                 </p>
                 <Link to="/checkout" onClick={close} className="block">
                   <MSButton className="w-full" size="lg">
