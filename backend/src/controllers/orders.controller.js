@@ -136,8 +136,9 @@ const createRazorpayOrder = async (req, res, next) => {
     const shipping_charge = subtotal >= freeShippingThreshold ? 0 : STANDARD_SHIPPING_CHARGE;
     const total = roundCurrency(Math.max(0, subtotal - discount + shipping_charge));
 
-    const receiptId = uuidv4();
-    const rzpOrder = await razorpayService.createRazorpayOrder(total, receiptId);
+    if (total < 1) {
+      return res.status(400).json({ error: 'Order total must be at least ₹1 for online payment.' });
+    }
 
     // Fetch address or use shippingAddress for snapshot
     let address = null;
@@ -146,6 +147,24 @@ const createRazorpayOrder = async (req, res, next) => {
       address = addr;
     } else if (shippingAddress) {
       address = shippingAddress;
+    }
+
+    if (!address) {
+      return res.status(400).json({ error: 'Shipping address is required.' });
+    }
+
+    const receiptId = uuidv4();
+    let rzpOrder;
+    try {
+      rzpOrder = await razorpayService.createRazorpayOrder(total, receiptId);
+    } catch (rzpErr) {
+      const rzpDesc = rzpErr?.error?.description || rzpErr?.message || 'Unable to initialize Razorpay payment';
+      console.error('Razorpay order creation failed:', {
+        statusCode: rzpErr?.statusCode,
+        code: rzpErr?.error?.code,
+        description: rzpDesc,
+      });
+      return res.status(502).json({ error: `Payment gateway error: ${rzpDesc}` });
     }
 
     // Insert pending order
@@ -161,7 +180,10 @@ const createRazorpayOrder = async (req, res, next) => {
       razorpay_order_id: rzpOrder.id
     }]).select().single();
 
-    if (error) throw error;
+    if (error) {
+      console.error('Order insert failed:', error.message, error.code);
+      throw error;
+    }
 
     res.json({
       id: rzpOrder.id,
@@ -211,16 +233,20 @@ const verifyPayment = async (req, res, next) => {
       } catch (_) {}
     }
 
-    // Send email confirmation
+    // Send email confirmation (non-blocking so email issues never fail verified payments)
     if (order.users?.email) {
-      await emailService.sendOrderConfirmation({
-        to: order.users.email,
-        name: order.users.name,
-        orderNumber: order.order_number,
-        items: order.items,
-        total: order.total,
-        address: order.address
-      });
+      try {
+        await emailService.sendOrderConfirmation({
+          to: order.users.email,
+          name: order.users.name,
+          orderNumber: order.order_number,
+          items: order.items,
+          total: order.total,
+          address: order.address
+        });
+      } catch (emailErr) {
+        console.warn('Order confirmation email warning:', emailErr.message);
+      }
     }
 
     res.json({
