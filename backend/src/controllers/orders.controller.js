@@ -159,12 +159,15 @@ const createRazorpayOrder = async (req, res, next) => {
       rzpOrder = await razorpayService.createRazorpayOrder(total, receiptId);
     } catch (rzpErr) {
       const rzpDesc = rzpErr?.error?.description || rzpErr?.message || 'Unable to initialize Razorpay payment';
+      const rzpStatus = rzpErr?.statusCode === 400 ? 400 : 502;
       console.error('Razorpay order creation failed:', {
+        totalInr: total,
+        amountPaise: Math.round(total * 100),
         statusCode: rzpErr?.statusCode,
         code: rzpErr?.error?.code,
         description: rzpDesc,
       });
-      return res.status(502).json({ error: `Payment gateway error: ${rzpDesc}` });
+      return res.status(rzpStatus).json({ error: `Payment gateway error: ${rzpDesc} (Order total: ₹${total})` });
     }
 
     // Insert pending order
