@@ -28,18 +28,39 @@ type AuthState = {
   token: string | null;
   login: (user: User, token: string) => void;
   logout: () => void;
+  clearSession: () => void;
   isAuthed: () => boolean;
   isAdmin: () => boolean;
 };
+
+export function isTokenExpired(token: string | null | undefined): boolean {
+  if (!token || typeof token !== "string") return true;
+  const parts = token.split(".");
+  if (parts.length !== 3) return true;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    const payload = JSON.parse(atob(padded));
+    if (typeof payload.exp !== "number") return false;
+    return payload.exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+}
 
 const getInitialAuth = () => {
   try {
     const val = localStorage.getItem("manseek-auth");
     if (val) {
       const parsed = JSON.parse(val);
+      const token = parsed.state?.token || null;
+      if (token && isTokenExpired(token)) {
+        localStorage.removeItem("manseek-token");
+        return { user: null, token: null };
+      }
       return {
         user: parsed.state?.user || null,
-        token: parsed.state?.token || null,
+        token,
       };
     }
   } catch (e) {
@@ -64,8 +85,15 @@ export const useAuth = create<AuthState>()(
         useCart.getState().clearCart();
         set({ user: null, token: null });
       },
-      isAuthed: () => !!get().token,
-      isAdmin: () => get().user?.role === "admin",
+      clearSession: () => {
+        localStorage.removeItem("manseek-token");
+        set({ user: null, token: null });
+      },
+      isAuthed: () => {
+        const token = get().token;
+        return Boolean(token) && !isTokenExpired(token);
+      },
+      isAdmin: () => get().user?.role === "admin" && !isTokenExpired(get().token),
     }),
     { name: "manseek-auth" },
   ),

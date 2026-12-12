@@ -1,16 +1,24 @@
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
+import { z } from "zod";
+import { zodValidator } from "@tanstack/zod-adapter";
 import hero from "@/assets/hero-1.jpg";
 import { MSButton } from "@/components/ms/Button";
 import { useAuth } from "@/store/auth";
 
+const searchSchema = z.object({
+  redirect: z.string().optional().catch(undefined),
+});
+
 export const Route = createFileRoute("/login")({
+  validateSearch: zodValidator(searchSchema),
   head: () => ({ meta: [{ title: "Login — ManSeek" }] }),
   component: Login,
 });
 
 function Login() {
+  const { redirect } = Route.useSearch();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const login = useAuth((s) => s.login);
@@ -33,7 +41,8 @@ function Login() {
       
       login(data.user, data.token);
       toast.success("Welcome back");
-      router.navigate({ to: "/account" });
+      const safeRedirect = redirect && redirect.startsWith("/") ? redirect : "/account";
+      router.navigate({ to: safeRedirect as any });
     } catch (err: any) {
       toast.error(err.message);
     } finally {

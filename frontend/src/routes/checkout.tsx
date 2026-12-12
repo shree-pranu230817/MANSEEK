@@ -6,7 +6,7 @@ import { z } from "zod";
 import { Check } from "lucide-react";
 import { toast } from "sonner";
 import { useCart, getCartItemKey } from "@/store/cart";
-import { useAuth } from "@/store/auth";
+import { useAuth, isTokenExpired } from "@/store/auth";
 import { formatINR } from "@/lib/format";
 import { useStoreSettings, calculateShipping } from "@/lib/settings";
 import { MSButton } from "@/components/ms/Button";
@@ -39,6 +39,7 @@ function Checkout() {
   const clear = useCart((s) => s.clearCart);
   const user = useAuth((s) => s.user);
   const token = useAuth((s) => s.token);
+  const clearSession = useAuth((s) => s.clearSession);
   const router = useRouter();
   const settings = useStoreSettings();
   const threshold = settings.free_shipping_threshold;
@@ -77,8 +78,10 @@ function Checkout() {
   }
 
   const onPay = async () => {
-    if (!token) {
-      toast.error("Please login to complete payment");
+    if (!token || isTokenExpired(token)) {
+      if (token) clearSession();
+      toast.error("Your session has expired. Please sign in to complete payment.");
+      router.navigate({ to: "/login", search: { redirect: "/checkout" } });
       return;
     }
     
@@ -98,6 +101,12 @@ function Checkout() {
       });
       
       const data = await res.json();
+      if (res.status === 401) {
+        clearSession();
+        toast.error("Your session has expired. Please sign in again to continue.", { id: "pay" });
+        router.navigate({ to: "/login", search: { redirect: "/checkout" } });
+        return;
+      }
       if (!res.ok) throw new Error(data.error || "Failed to create order");
 
       const options = {
@@ -108,24 +117,33 @@ function Checkout() {
         description: "Order Payment",
         order_id: data.id,
         handler: async function (response: any) {
-          toast.loading("Verifying payment...", { id: "pay" });
-          const verifyRes = await fetch(`${import.meta.env.VITE_API_URL}/orders/verify-payment`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
-            body: JSON.stringify({
-              orderId: data.receipt,
-              razorpayPaymentId: response.razorpay_payment_id,
-              razorpayOrderId: response.razorpay_order_id,
-              razorpaySignature: response.razorpay_signature,
-            }),
-          });
-          const verifyData = await verifyRes.json();
-          if (!verifyRes.ok) throw new Error(verifyData.error || "Payment verification failed");
-          
-          toast.success("Payment successful!", { id: "pay" });
-          clear();
-          const targetOrderId = verifyData.orderId || verifyData.order?.id;
-          router.navigate({ to: "/order-success/$orderId", params: { orderId: targetOrderId } });
+          try {
+            toast.loading("Verifying payment...", { id: "pay" });
+            const verifyRes = await fetch(`${import.meta.env.VITE_API_URL}/orders/verify-payment`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
+              body: JSON.stringify({
+                orderId: data.receipt,
+                razorpayPaymentId: response.razorpay_payment_id,
+                razorpayOrderId: response.razorpay_order_id,
+                razorpaySignature: response.razorpay_signature,
+              }),
+            });
+            const verifyData = await verifyRes.json();
+            if (!verifyRes.ok) throw new Error(verifyData.error || "Payment verification failed");
+
+            toast.success("Payment successful!", { id: "pay" });
+            clear();
+            const targetOrderId = verifyData.orderId || verifyData.order?.id;
+            router.navigate({ to: "/order-success/$orderId", params: { orderId: targetOrderId } });
+          } catch (err: any) {
+            toast.error(err.message || "Payment verification failed", { id: "pay" });
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            toast.dismiss("pay");
+          },
         },
         prefill: {
           name: form.getValues().fullName,
@@ -139,7 +157,7 @@ function Checkout() {
 
       const rzp = new (window as any).Razorpay(options);
       rzp.on("payment.failed", function (response: any) {
-        toast.error(`Payment failed: ${response.error.description}`, { id: "pay" });
+        toast.error(`Payment failed: ${response.error?.description || "Transaction failed"}`, { id: "pay" });
       });
       rzp.open();
     } catch (err: any) {
