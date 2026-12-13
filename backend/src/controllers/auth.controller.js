@@ -50,7 +50,11 @@ const login = async (req, res, next) => {
   try {
     const { email, password } = req.body;
     
-    const { data: user } = await supabase.from('users').select('*').eq('email', email).single();
+    const { data: user, error: userErr } = await supabase.from('users').select('*').eq('email', email).single();
+    if (userErr && userErr.code !== 'PGRST116') {
+      console.error('Login DB error:', userErr.message, userErr.code);
+      return res.status(503).json({ error: 'Authentication service unavailable. Please check database connection.' });
+    }
     if (!user) return res.status(400).json({ error: 'Invalid credentials' });
 
     const isMatch = await bcrypt.compare(password, user.password_hash);

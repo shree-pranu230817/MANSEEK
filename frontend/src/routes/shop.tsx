@@ -32,6 +32,7 @@ export const Route = createFileRoute("/shop")({
     const categories = catRes.ok ? await catRes.json() : [];
     const prodData = prodRes.ok ? await prodRes.json() : { products: [] };
     const allProdData = allProdRes.ok ? await allProdRes.json() : { products: [] };
+    const apiError = !prodRes.ok;
 
     // Extract dynamic unique colors and sizes from the entire catalog
     const colorMap = new Map();
@@ -68,7 +69,7 @@ export const Route = createFileRoute("/shop")({
       price: p.sale_price || p.base_price,
       oldPrice: p.sale_price ? p.base_price : null,
     }));
-    return { categories, products: mappedProducts, availableColors, availableSizes };
+    return { categories, products: mappedProducts, availableColors, availableSizes, apiError };
   },
   head: () => ({
     meta: [
@@ -90,7 +91,7 @@ const SORTS = [
 function Shop() {
   const { category, size, color, sort } = Route.useSearch();
   const navigate = Route.useNavigate();
-  const { categories, products, availableColors, availableSizes } = Route.useLoaderData();
+  const { categories, products, availableColors, availableSizes, apiError } = Route.useLoaderData();
   const [openSort, setOpenSort] = useState(false);
   const [openColorDropdown, setOpenColorDropdown] = useState(false);
   const [openMobileColorDropdown, setOpenMobileColorDropdown] = useState(false);
@@ -463,7 +464,14 @@ function Shop() {
         </aside>
 
         {/* Products Grid */}
-        {products.length === 0 ? (
+        {apiError ? (
+          <div className="py-32 text-center w-full border border-dark-gray rounded-md bg-off-black">
+            <p className="font-display text-3xl text-danger">UNABLE TO LOAD PRODUCTS</p>
+            <p className="text-light-gray mt-2 text-sm">
+              The store catalog is temporarily unavailable. Please try again shortly.
+            </p>
+          </div>
+        ) : products.length === 0 ? (
           <div className="py-32 text-center w-full">
             <p className="font-display text-3xl">NO MATCHES</p>
             <p className="text-light-gray mt-2 text-sm">Try clearing your filters.</p>

@@ -56,9 +56,13 @@ const getProducts = async (req, res, next) => {
       collection
     } = req.query;
     
+    const categorySelect = category
+      ? '*, categories!inner(id, name, slug, image_url, sort_order)'
+      : '*, categories(id, name, slug, image_url, sort_order)';
+
     let query = supabase
       .from('products')
-      .select('*, categories!inner(id, name, slug, image_url, sort_order)', { count: 'exact' })
+      .select(categorySelect, { count: 'exact' })
       .eq('is_active', true)
       .or('status.eq.published,status.is.null');
 

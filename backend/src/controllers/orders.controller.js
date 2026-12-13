@@ -35,11 +35,20 @@ const createRazorpayOrder = async (req, res, next) => {
 
     // Fetch product details & variants to calculate real subtotal and validate stock safely
     const productIds = [...new Set(items.map(i => i.productId))];
-    const [{ data: products }, { data: variants }, freeShippingThreshold] = await Promise.all([
+    const [{ data: products, error: prodErr }, { data: variants, error: varErr }, freeShippingThreshold] = await Promise.all([
       supabase.from('products').select('*').in('id', productIds),
       supabase.from('product_variants').select('*').in('product_id', productIds),
       getFreeShippingThreshold(),
     ]);
+
+    if (prodErr) {
+      console.error('Order product lookup failed:', prodErr.message, prodErr.code);
+      throw prodErr;
+    }
+    if (varErr) {
+      console.error('Order variant lookup failed:', varErr.message, varErr.code);
+      throw varErr;
+    }
 
     let subtotal = 0;
     const itemsSnapshot = [];
