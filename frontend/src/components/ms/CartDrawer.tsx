@@ -86,10 +86,11 @@ export function CartDrawer() {
                           </button>
                           <span className="w-8 text-center text-sm">{item.quantity}</span>
                           <button
+                            disabled={item.maxStock !== undefined && item.quantity >= item.maxStock}
                             onClick={() =>
                               update(item.productId, item.size, item.quantity + 1, item.variantId, item.color)
                             }
-                            className="h-8 w-8 grid place-items-center hover:text-lime"
+                            className="h-8 w-8 grid place-items-center hover:text-lime disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Plus className="h-3.5 w-3.5" />
                           </button>
@@ -98,6 +99,11 @@ export function CartDrawer() {
                           {formatINR(item.price * item.quantity)}
                         </p>
                       </div>
+                      {item.maxStock !== undefined && item.quantity >= item.maxStock && (
+                        <p className="text-[11px] text-amber-400 mt-1">
+                          Only {item.maxStock} left in stock.
+                        </p>
+                      )}
                     </div>
                     <button
                       onClick={() => remove(item.productId, item.size, item.variantId, item.color)}

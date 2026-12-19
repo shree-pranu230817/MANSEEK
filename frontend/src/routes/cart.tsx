@@ -41,10 +41,19 @@ function CartPage() {
                     <div className="flex items-center border border-dark-gray rounded-sm">
                       <button onClick={() => update(i.productId, i.size, i.quantity - 1, i.variantId, i.color)} className="h-9 w-9 grid place-items-center hover:text-lime"><Minus className="h-3.5 w-3.5" /></button>
                       <span className="w-8 text-center text-sm">{i.quantity}</span>
-                      <button onClick={() => update(i.productId, i.size, i.quantity + 1, i.variantId, i.color)} className="h-9 w-9 grid place-items-center hover:text-lime"><Plus className="h-3.5 w-3.5" /></button>
+                      <button
+                        disabled={i.maxStock !== undefined && i.quantity >= i.maxStock}
+                        onClick={() => update(i.productId, i.size, i.quantity + 1, i.variantId, i.color)}
+                        className="h-9 w-9 grid place-items-center hover:text-lime disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                     <button onClick={() => remove(i.productId, i.size, i.variantId, i.color)} className="text-mid-gray hover:text-danger inline-flex items-center gap-1 text-xs"><Trash2 className="h-3.5 w-3.5" /> Remove</button>
                   </div>
+                  {i.maxStock !== undefined && i.quantity >= i.maxStock && (
+                    <p className="text-xs text-amber-400 mt-1.5">Only {i.maxStock} left in stock.</p>
+                  )}
                 </div>
                 <p className="font-display text-2xl text-lime">{formatINR(i.price * i.quantity)}</p>
               </div>

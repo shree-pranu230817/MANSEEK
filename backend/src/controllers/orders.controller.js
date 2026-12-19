@@ -102,6 +102,12 @@ const createRazorpayOrder = async (req, res, next) => {
         ? (matchedVariant.sale_price_override ?? matchedVariant.price_override ?? p.sale_price ?? p.base_price)
         : (p.sale_price ?? p.base_price);
       const price = roundCurrency(rawPrice);
+      if (!Number.isFinite(price) || price <= 0) {
+        return res.status(400).json({ error: `Invalid product price for ${p.name}` });
+      }
+      if (!Number.isInteger(item.quantity) || item.quantity < 1) {
+        return res.status(400).json({ error: `Invalid quantity for ${p.name}` });
+      }
       subtotal = roundCurrency(subtotal + price * item.quantity);
 
       // Resolve colour-specific image if available
@@ -163,6 +169,20 @@ const createRazorpayOrder = async (req, res, next) => {
     }
 
     const receiptId = uuidv4();
+    const amountPaise = Math.round(total * 100);
+    if (!Number.isSafeInteger(amountPaise) || amountPaise < 100) {
+      return res.status(400).json({ error: 'Invalid order total for payment.' });
+    }
+    console.log('Creating Razorpay order:', {
+      subtotal,
+      discount,
+      shipping_charge,
+      totalInr: total,
+      amountPaise,
+      currency: 'INR',
+      itemCount: itemsSnapshot.length,
+    });
+
     let rzpOrder;
     try {
       rzpOrder = await razorpayService.createRazorpayOrder(total, receiptId);
@@ -218,18 +238,72 @@ const verifyPayment = async (req, res, next) => {
     const razorpay_signature = req.body.razorpay_signature || req.body.razorpaySignature;
     const order_id = req.body.order_id || req.body.orderId;
 
+    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature || !order_id) {
+      return res.status(400).json({ error: 'Missing required payment verification fields' });
+    }
+
     const isValid = razorpayService.verifyPaymentSignature(razorpay_order_id, razorpay_payment_id, razorpay_signature);
     if (!isValid) return res.status(400).json({ error: 'Invalid payment signature' });
 
-    // Update order to paid and confirmed
-    const { data: order, error } = await supabase.from('orders').update({
-      payment_status: 'paid',
-      status: 'confirmed',
-      razorpay_payment_id,
-      razorpay_signature
-    }).eq('id', order_id).select('*, users(name, email)').single();
+    // Fetch existing order for ownership, order-id match, and idempotency
+    const { data: existingOrder, error: fetchErr } = await supabase
+      .from('orders')
+      .select('*, users(name, email)')
+      .eq('id', order_id)
+      .single();
 
-    if (error) throw error;
+    if (fetchErr || !existingOrder) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    if (existingOrder.user_id && existingOrder.user_id !== req.user?.userId) {
+      return res.status(403).json({ error: 'Unauthorized payment verification' });
+    }
+
+    if (existingOrder.razorpay_order_id && existingOrder.razorpay_order_id !== razorpay_order_id) {
+      return res.status(400).json({ error: 'Razorpay order ID mismatch' });
+    }
+
+    // Idempotent guard: if already paid, do not deduct stock or increment coupon again
+    if (existingOrder.payment_status === 'paid') {
+      return res.json({
+        orderId: existingOrder.id,
+        orderNumber: existingOrder.order_number,
+        order: existingOrder,
+        alreadyVerified: true,
+      });
+    }
+
+    // Conditional atomic update prevents concurrent duplicate callbacks from deducting twice
+    const { data: order, error } = await supabase
+      .from('orders')
+      .update({
+        payment_status: 'paid',
+        status: 'confirmed',
+        razorpay_payment_id,
+        razorpay_signature
+      })
+      .eq('id', order_id)
+      .neq('payment_status', 'paid')
+      .select('*, users(name, email)')
+      .single();
+
+    if (error || !order) {
+      const { data: alreadyPaid } = await supabase
+        .from('orders')
+        .select('*, users(name, email)')
+        .eq('id', order_id)
+        .single();
+      if (alreadyPaid?.payment_status === 'paid') {
+        return res.json({
+          orderId: alreadyPaid.id,
+          orderNumber: alreadyPaid.order_number,
+          order: alreadyPaid,
+          alreadyVerified: true,
+        });
+      }
+      throw error || new Error('Failed to confirm order');
+    }
 
     // ATOMIC INVENTORY DECREMENT WITH AUDIT TRAIL
     try {
@@ -360,9 +434,44 @@ const requestOrderReturn = async (req, res, next) => {
   }
 };
 
+const markPaymentFailed = async (req, res, next) => {
+  try {
+    const { orderId, reason } = req.body;
+    if (!orderId) return res.status(400).json({ error: 'Order ID is required' });
+
+    const { data: existing } = await supabase
+      .from('orders')
+      .select('id, user_id, payment_status')
+      .eq('id', orderId)
+      .single();
+
+    if (!existing || (existing.user_id && existing.user_id !== req.user?.userId)) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    if (existing.payment_status === 'paid') {
+      return res.json({ status: 'paid' });
+    }
+
+    await supabase
+      .from('orders')
+      .update({
+        payment_status: 'failed',
+        notes: reason ? String(reason).slice(0, 500) : 'Payment failed or cancelled',
+      })
+      .eq('id', orderId)
+      .eq('payment_status', 'unpaid');
+
+    res.json({ status: 'failed' });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   createRazorpayOrder,
   verifyPayment,
+  markPaymentFailed,
   getUserOrders,
   getOrderById,
   trackOrder,

@@ -31,6 +31,7 @@ router.get('/', async (req, res, next) => {
       map[row.key] = row.value;
     });
 
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({
       free_shipping_threshold: parseSettingNumber(
         map.free_shipping_threshold,

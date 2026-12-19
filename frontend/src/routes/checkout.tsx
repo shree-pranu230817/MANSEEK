@@ -34,6 +34,7 @@ const steps = ["Address", "Review", "Payment"] as const;
 function Checkout() {
   const [step, setStep] = useState(0);
   const [couponCode, setCouponCode] = useState("");
+  const [isPaying, setIsPaying] = useState(false);
   const items = useCart((s) => s.items);
   const subtotal = useCart((s) => s.subtotal());
   const clear = useCart((s) => s.clearCart);
@@ -78,14 +79,16 @@ function Checkout() {
   }
 
   const onPay = async () => {
+    if (isPaying) return;
     if (!token || isTokenExpired(token)) {
       if (token) clearSession();
       toast.error("Your session has expired. Please sign in to complete payment.");
       router.navigate({ to: "/login", search: { redirect: "/checkout" } });
       return;
     }
-    
+
     try {
+      setIsPaying(true);
       toast.loading("Connecting to Razorpay...", { id: "pay" });
       
       const payload = {
@@ -143,6 +146,7 @@ function Checkout() {
         modal: {
           ondismiss: () => {
             toast.dismiss("pay");
+            setIsPaying(false);
           },
         },
         prefill: {
@@ -157,11 +161,19 @@ function Checkout() {
 
       const rzp = new (window as any).Razorpay(options);
       rzp.on("payment.failed", function (response: any) {
-        toast.error(`Payment failed: ${response.error?.description || "Transaction failed"}`, { id: "pay" });
+        const desc = response.error?.description || "Transaction failed";
+        toast.error(`Payment failed: ${desc}`, { id: "pay" });
+        setIsPaying(false);
+        fetch(`${import.meta.env.VITE_API_URL}/orders/payment-failed`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ orderId: data.receipt, reason: desc }),
+        }).catch(() => {});
       });
       rzp.open();
     } catch (err: any) {
       toast.error(err.message, { id: "pay" });
+      setIsPaying(false);
     }
   };
 
@@ -232,7 +244,9 @@ function Checkout() {
               </div>
               <div className="flex gap-3">
                 <MSButton variant="outline" onClick={() => setStep(1)}>Back</MSButton>
-                <MSButton className="flex-1" size="lg" onClick={onPay}>Pay {formatINR(total)}</MSButton>
+                <MSButton className="flex-1" size="lg" onClick={onPay} disabled={isPaying}>
+                  {isPaying ? "Processing..." : `Pay ${formatINR(total)}`}
+                </MSButton>
               </div>
             </div>
           )}

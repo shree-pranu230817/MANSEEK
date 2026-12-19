@@ -12,6 +12,7 @@ export type CartItem = {
   size?: string;
   color?: string;
   quantity: number;
+  maxStock?: number;
 };
 
 export function getCartItemKey(item: Pick<CartItem, "productId" | "variantId" | "color" | "size">) {
@@ -39,10 +40,15 @@ export const useCart = create<CartState>()(
           const idx = state.items.findIndex((i) => getCartItemKey(i) === targetKey);
           if (idx >= 0) {
             const next = [...state.items];
-            next[idx] = { ...next[idx], quantity: next[idx].quantity + item.quantity };
+            const limit = item.maxStock ?? next[idx].maxStock;
+            const rawQty = next[idx].quantity + item.quantity;
+            const clampedQty = limit !== undefined ? Math.min(rawQty, Math.max(0, limit)) : rawQty;
+            next[idx] = { ...next[idx], quantity: clampedQty, ...(limit !== undefined ? { maxStock: limit } : {}) };
             return { items: next };
           }
-          return { items: [...state.items, { ...item, size: itemSize }] };
+          const initialQty =
+            item.maxStock !== undefined ? Math.min(item.quantity, Math.max(1, item.maxStock)) : item.quantity;
+          return { items: [...state.items, { ...item, size: itemSize, quantity: initialQty }] };
         }),
       removeItem: (productId, size, variantId, color) =>
         set((s) => ({
@@ -61,7 +67,10 @@ export const useCart = create<CartState>()(
                 variantId !== undefined || color !== undefined
                   ? getCartItemKey(i) === getCartItemKey({ productId, size, variantId, color })
                   : i.productId === productId && (i.size || "ONESIZE") === (size || "ONESIZE");
-              return matches ? { ...i, quantity: Math.max(1, qty) } : i;
+              if (!matches) return i;
+              const maxAllowed = i.maxStock !== undefined ? Math.max(1, i.maxStock) : undefined;
+              const nextQty = maxAllowed !== undefined ? Math.min(Math.max(1, qty), maxAllowed) : Math.max(1, qty);
+              return { ...i, quantity: nextQty };
             })
             .filter((i) => i.quantity > 0),
         })),

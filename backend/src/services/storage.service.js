@@ -9,6 +9,7 @@ const uploadToSupabase = async (file, bucket = process.env.SUPABASE_STORAGE_BUCK
     .from(bucket)
     .upload(fileName, file.buffer, {
       contentType: file.mimetype,
+      cacheControl: '31536000',
       upsert: false
     });
 

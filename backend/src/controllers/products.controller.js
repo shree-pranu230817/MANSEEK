@@ -123,6 +123,7 @@ const getProducts = async (req, res, next) => {
       };
     });
 
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({
       products,
       total: count,
@@ -175,6 +176,7 @@ const getCategories = async (req, res, next) => {
 
     const { data, error } = await query;
     if (error) throw error;
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json(data);
   } catch (error) {
     next(error);

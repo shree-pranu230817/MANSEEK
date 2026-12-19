@@ -33,4 +33,18 @@ const sendWelcomeEmail = async ({ to, name }) => {
   });
 };
 
-module.exports = { sendOrderConfirmation, sendStatusUpdate, sendWelcomeEmail };
+const sendPasswordResetEmail = async ({ to, name, resetUrl }) => {
+  if (!resend) {
+    console.log('Email mocked: Password Reset for', to);
+    return;
+  }
+
+  await resend.emails.send({
+    from: process.env.FROM_EMAIL || 'hello@manseek.in',
+    to,
+    subject: 'Reset your ManSeek password',
+    html: `<p>Hi ${name || 'there'},</p><p>Click the link below to reset your ManSeek password (valid for 1 hour):</p><p><a href="${resetUrl}">Reset Password</a></p><p>If you did not request this, you can safely ignore this email.</p>`,
+  });
+};
+
+module.exports = { sendOrderConfirmation, sendStatusUpdate, sendWelcomeEmail, sendPasswordResetEmail };

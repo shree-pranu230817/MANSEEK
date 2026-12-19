@@ -94,6 +94,7 @@ function ProductDetail() {
   const [qty, setQty] = useState(1);
   const [showSizeGuide, setShowSizeGuide] = useState(false);
   const addItem = useCart((s) => s.addItem);
+  const cartItems = useCart((s) => s.items);
   const openCart = useUI((s) => s.openCart);
 
   // Colour-specific gallery images when available, falling back to product.images
@@ -161,7 +162,16 @@ function ProductDetail() {
     product.stock === 0 ||
     product.badge === "SOLD OUT" ||
     (hasVariants && variantsForColor.every((v) => (v.stock || 0) <= 0)) ||
-    (selectedVariant ? (selectedVariant.stock || 0) <= 0 : false);
+    (selectedVariant ? (selectedVariant.stock || 0) <= 0 : false) ||
+    (!hasVariants && size ? Number(product.size_stock?.[size] ?? 0) <= 0 : false);
+
+  useEffect(() => {
+    if (selectedComboStock > 0 && qty > selectedComboStock) {
+      setQty(selectedComboStock);
+    } else if (selectedComboStock === 0 && qty !== 1) {
+      setQty(1);
+    }
+  }, [selectedComboStock, qty]);
 
   // Reviews state & handler
   const [reviewsList, setReviewsList] = useState<any[]>([]);
@@ -216,7 +226,10 @@ function ProductDetail() {
   };
 
   const onAdd = (buyNow = false) => {
-    if (soldOut) return;
+    if (soldOut || selectedComboStock <= 0) {
+      toast.error("Out of Stock");
+      return;
+    }
     const hasSizes = availableSizesForColor.length > 0;
     if (hasSizes && !size) {
       toast.error("Pick a size");
@@ -227,9 +240,22 @@ function ProductDetail() {
     if (hasVariants && (!selectedVariant || (selectedVariant.stock || 0) < qty)) {
       toast.error(
         selectedVariant
-          ? `Only ${selectedVariant.stock || 0} left in ${chosenColor} / ${chosenSize}`
+          ? `Only ${selectedVariant.stock || 0} left in stock.`
           : "Selected colour/size combination is unavailable"
       );
+      return;
+    }
+    const inCartQty = cartItems
+      .filter(
+        (i) =>
+          i.productId === product.id &&
+          (i.variantId || "") === (selectedVariant?.id || "") &&
+          (i.color || "").toLowerCase() === chosenColor.toLowerCase() &&
+          (i.size || "ONESIZE") === chosenSize
+      )
+      .reduce((sum, i) => sum + i.quantity, 0);
+    if (inCartQty + qty > selectedComboStock) {
+      toast.error(`Only ${selectedComboStock} left in stock.`);
       return;
     }
     addItem({
@@ -243,6 +269,7 @@ function ProductDetail() {
       size: chosenSize,
       color: chosenColor,
       quantity: qty,
+      maxStock: selectedComboStock,
     });
     if (buyNow) {
       router.navigate({ to: "/checkout" });
@@ -433,25 +460,42 @@ function ProductDetail() {
           )}
 
           {/* Qty */}
-          <div className="mt-6 flex items-center gap-4">
-            <p className="font-display tracking-widest text-sm">QTY</p>
-            <div className="flex items-center border border-dark-gray rounded-sm">
-              <button onClick={() => setQty(Math.max(1, qty - 1))} className="h-11 w-11 grid place-items-center hover:text-lime">
-                <Minus className="h-4 w-4" />
-              </button>
-              <span className="w-10 text-center">{qty}</span>
-              <button onClick={() => setQty(qty + 1)} className="h-11 w-11 grid place-items-center hover:text-lime">
-                <Plus className="h-4 w-4" />
-              </button>
+          <div className="mt-6 space-y-2">
+            <div className="flex items-center gap-4">
+              <p className="font-display tracking-widest text-sm">QTY</p>
+              <div className="flex items-center border border-dark-gray rounded-sm">
+                <button
+                  onClick={() => setQty(Math.max(1, qty - 1))}
+                  disabled={soldOut || qty <= 1}
+                  className="h-11 w-11 grid place-items-center hover:text-lime disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Minus className="h-4 w-4" />
+                </button>
+                <span className="w-10 text-center">{qty}</span>
+                <button
+                  onClick={() => setQty((q) => Math.min(selectedComboStock, q + 1))}
+                  disabled={soldOut || selectedComboStock <= 0 || qty >= selectedComboStock}
+                  className="h-11 w-11 grid place-items-center hover:text-lime disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
             </div>
+            {selectedComboStock === 0 ? (
+              <p className="text-xs text-danger font-medium">Out of Stock</p>
+            ) : selectedComboStock <= 5 ? (
+              <p className="text-xs text-amber-400 font-medium">
+                Only {selectedComboStock} left in stock.
+              </p>
+            ) : null}
           </div>
 
           {/* CTA */}
           <div className="mt-8 grid gap-3">
-            <MSButton size="lg" onClick={() => onAdd(false)} disabled={soldOut}>
-              {soldOut ? "Sold Out" : "Add to Cart"}
+            <MSButton size="lg" onClick={() => onAdd(false)} disabled={soldOut || selectedComboStock <= 0}>
+              {soldOut || selectedComboStock <= 0 ? "Out of Stock" : "Add to Cart"}
             </MSButton>
-            <MSButton variant="outline" size="lg" onClick={() => onAdd(true)} disabled={soldOut}>
+            <MSButton variant="outline" size="lg" onClick={() => onAdd(true)} disabled={soldOut || selectedComboStock <= 0}>
               Buy Now
             </MSButton>
           </div>

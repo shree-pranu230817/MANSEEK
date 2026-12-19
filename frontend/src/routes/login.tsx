@@ -66,6 +66,11 @@ function Login() {
           <p className="text-light-gray text-sm">No account? <Link to="/register" className="text-lime hover:underline">Create one</Link></p>
           <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" className="w-full h-12 px-4 bg-charcoal border border-dark-gray rounded-sm focus:border-lime focus:outline-none" />
           <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" className="w-full h-12 px-4 bg-charcoal border border-dark-gray rounded-sm focus:border-lime focus:outline-none" />
+          <div className="flex justify-end">
+            <Link to="/forgot-password" className="text-xs text-light-gray hover:text-lime transition-colors">
+              Forgot Password?
+            </Link>
+          </div>
           <MSButton type="submit" className="w-full" size="lg" disabled={loading}>
             {loading ? "Signing In..." : "Sign In"}
           </MSButton>

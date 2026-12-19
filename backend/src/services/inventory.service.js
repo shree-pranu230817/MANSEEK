@@ -19,22 +19,44 @@ const adjustStock = async ({ productId, variantId = null, delta, reason = 'manua
     let stockAfter = Math.max(0, (product.stock || 0) + delta);
     let movementStockAfter = stockAfter;
 
-    // 2. If variant specified, adjust variant stock and recompute parent totals
+    // 2. If variant specified, adjust variant stock atomically (CAS) and recompute parent totals
     if (variantId) {
-      const { data: variant } = await supabase
-        .from('product_variants')
-        .select('id, stock, size')
-        .eq('id', variantId)
-        .single();
+      let updatedVariant = null;
+      const maxAttempts = delta < 0 ? 3 : 1;
 
-      if (variant) {
-        const vStockAfter = Math.max(0, (variant.stock || 0) + delta);
-        movementStockAfter = vStockAfter;
-        await supabase
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const { data: variant } = await supabase
+          .from('product_variants')
+          .select('id, stock, size')
+          .eq('id', variantId)
+          .single();
+
+        if (!variant) break;
+
+        const currentVStock = Number(variant.stock || 0);
+        if (delta < 0 && currentVStock < Math.abs(delta)) {
+          throw new Error(`Insufficient variant stock (${currentVStock} available)`);
+        }
+
+        const vStockAfter = Math.max(0, currentVStock + delta);
+        let updateQuery = supabase
           .from('product_variants')
           .update({ stock: vStockAfter, updated_at: new Date().toISOString() })
           .eq('id', variantId);
 
+        if (delta < 0) {
+          updateQuery = updateQuery.eq('stock', currentVStock).gte('stock', Math.abs(delta));
+        }
+
+        const { data: casRow, error: casErr } = await updateQuery.select('id, stock').single();
+        if (!casErr && casRow) {
+          updatedVariant = casRow;
+          movementStockAfter = casRow.stock;
+          break;
+        }
+      }
+
+      if (updatedVariant) {
         const { data: allVariants } = await supabase
           .from('product_variants')
           .select('size, stock, is_active')
@@ -65,6 +87,8 @@ const adjustStock = async ({ productId, variantId = null, delta, reason = 'manua
             .update({ stock: stockAfter })
             .eq('id', productId);
         }
+      } else if (delta < 0) {
+        throw new Error(`Concurrent stock conflict or missing variant ${variantId}`);
       } else {
         await supabase
           .from('products')
@@ -72,11 +96,31 @@ const adjustStock = async ({ productId, variantId = null, delta, reason = 'manua
           .eq('id', productId);
       }
     } else {
-      // 3. Update main product stock
-      await supabase
-        .from('products')
-        .update({ stock: stockAfter })
-        .eq('id', productId);
+      // 3. Update main product stock atomically when deducting
+      if (delta < 0) {
+        const currentPStock = Number(product.stock || 0);
+        if (currentPStock < Math.abs(delta)) {
+          throw new Error(`Insufficient product stock (${currentPStock} available)`);
+        }
+        const { data: pCas, error: pErr } = await supabase
+          .from('products')
+          .update({ stock: currentPStock + delta })
+          .eq('id', productId)
+          .eq('stock', currentPStock)
+          .gte('stock', Math.abs(delta))
+          .select('id, stock')
+          .single();
+        if (pErr || !pCas) {
+          throw new Error(`Concurrent stock conflict for product ${productId}`);
+        }
+        stockAfter = pCas.stock;
+        movementStockAfter = stockAfter;
+      } else {
+        await supabase
+          .from('products')
+          .update({ stock: stockAfter })
+          .eq('id', productId);
+      }
     }
 
     // 4. Log to stock_movements

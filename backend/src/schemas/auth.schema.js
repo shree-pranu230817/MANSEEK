@@ -17,4 +17,13 @@ const loginSchema = z.object({
   password: z.string().min(1, "Password is required")
 });
 
-module.exports = { registerSchema, loginSchema };
+const forgotPasswordSchema = z.object({
+  email: z.string().email("Invalid email address"),
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().min(10, "Invalid recovery token"),
+  password: z.string().min(6, "Password must be at least 6 characters"),
+});
+
+module.exports = { registerSchema, loginSchema, forgotPasswordSchema, resetPasswordSchema };

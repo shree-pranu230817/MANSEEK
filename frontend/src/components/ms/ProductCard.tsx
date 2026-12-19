@@ -37,10 +37,28 @@ export function ProductCard({ product }: { product: Product }) {
               ? "BEST SELLER"
               : null;
 
+  const cartItems = useCart((s) => s.items);
   const quickAdd = () => {
     const hasSizes = Array.isArray(product.sizes) && product.sizes.length > 0;
-    const s = size || (hasSizes ? product.sizes[Math.floor(product.sizes.length / 2)] : "ONESIZE");
+    const sizeStockMap = (product as any).size_stock as Record<string, number> | undefined;
+    const inStockSizes = hasSizes
+      ? product.sizes.filter((sz) => (sizeStockMap?.[sz] ?? product.stock ?? 1) > 0)
+      : [];
+    const s = size || (inStockSizes.length > 0 ? inStockSizes[0] : hasSizes ? product.sizes[0] : "ONESIZE");
     const c = (Array.isArray(product.colors) && product.colors.length > 0) ? product.colors[0].name : "Standard";
+    const maxStock = sizeStockMap && sizeStockMap[s] !== undefined ? Number(sizeStockMap[s]) : Number(product.stock ?? 0);
+
+    if (maxStock <= 0) {
+      toast.error("Out of Stock");
+      return;
+    }
+    const existingQty = cartItems
+      .filter((i) => i.productId === product.id && (i.size || "ONESIZE") === s && (i.color || "") === c)
+      .reduce((sum, i) => sum + i.quantity, 0);
+    if (existingQty + 1 > maxStock) {
+      toast.error(`Only ${maxStock} left in stock.`);
+      return;
+    }
 
     addItem({
       productId: product.id,
@@ -51,6 +69,7 @@ export function ProductCard({ product }: { product: Product }) {
       size: s,
       color: c,
       quantity: 1,
+      maxStock,
     });
     toast.success(`Added ${product.name} to cart`);
   };
@@ -71,6 +90,7 @@ export function ProductCard({ product }: { product: Product }) {
           src={product.images[0]}
           alt={product.name}
           loading="lazy"
+          decoding="async"
           className={cn(
             "absolute inset-0 h-full w-full object-cover transition-opacity duration-500",
             hover && product.images[1] ? "opacity-0" : "opacity-100",
@@ -81,6 +101,7 @@ export function ProductCard({ product }: { product: Product }) {
             src={product.images[1]}
             alt=""
             loading="lazy"
+          decoding="async"
             className={cn(
               "absolute inset-0 h-full w-full object-cover transition-opacity duration-500",
               hover ? "opacity-100" : "opacity-0",

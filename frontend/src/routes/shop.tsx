@@ -17,21 +17,29 @@ const searchSchema = z.object({
 export const Route = createFileRoute("/shop")({
   validateSearch: zodValidator(searchSchema),
   loaderDeps: ({ search }) => search,
+  staleTime: 60_000,
   loader: async ({ deps }) => {
     const q = new URLSearchParams();
     if (deps.category) q.append("category", deps.category);
     if (deps.size) q.append("size", deps.size);
     if (deps.color) q.append("color", deps.color);
     if (deps.sort) q.append("sort", deps.sort);
-    
-    const [catRes, prodRes, allProdRes] = await Promise.all([
+    const hasFilter = Boolean(deps.category || deps.size || deps.color);
+
+    const requests: Promise<Response>[] = [
       fetch(`${import.meta.env.VITE_API_URL}/categories`),
       fetch(`${import.meta.env.VITE_API_URL}/products?${q.toString()}`),
-      fetch(`${import.meta.env.VITE_API_URL}/products?limit=100`)
-    ]);
+    ];
+    if (hasFilter) {
+      requests.push(fetch(`${import.meta.env.VITE_API_URL}/products?limit=100`));
+    }
+
+    const [catRes, prodRes, allProdRes] = await Promise.all(requests);
     const categories = catRes.ok ? await catRes.json() : [];
     const prodData = prodRes.ok ? await prodRes.json() : { products: [] };
-    const allProdData = allProdRes.ok ? await allProdRes.json() : { products: [] };
+    const allProdData = allProdRes
+      ? (allProdRes.ok ? await allProdRes.json() : { products: [] })
+      : prodData;
     const apiError = !prodRes.ok;
 
     // Extract dynamic unique colors and sizes from the entire catalog
